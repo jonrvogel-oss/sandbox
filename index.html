@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Beeper" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <title>Beeper</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --accent: #38bdf8;
+      --accent-stop: #f87171;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: env(safe-area-inset-top) 1.25rem env(safe-area-inset-bottom);
+      text-align: center;
+      user-select: none;
+    }
+    h1 { font-size: 1.5rem; margin: 0 0 0.25rem; letter-spacing: 0.5px; }
+    .subtitle { color: var(--muted); margin: 0 0 2rem; font-size: 0.95rem; }
+    .card {
+      background: var(--card);
+      border-radius: 24px;
+      padding: 2rem 1.5rem;
+      width: 100%;
+      max-width: 360px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.4);
+    }
+    .time {
+      font-size: 3.5rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      margin: 0.25rem 0 0.25rem;
+    }
+    .status { color: var(--muted); min-height: 1.4em; margin-bottom: 1.5rem; font-size: 0.95rem; }
+    .beeps {
+      display: flex;
+      justify-content: center;
+      gap: 0.5rem;
+      margin-bottom: 1.75rem;
+    }
+    .dot {
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      background: #334155;
+      transition: background 0.2s, transform 0.2s;
+    }
+    .dot.done { background: var(--accent); }
+    .dot.active { transform: scale(1.5); background: #fde047; }
+    button {
+      width: 100%;
+      border: none;
+      border-radius: 16px;
+      padding: 1rem;
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: #04121f;
+      background: var(--accent);
+      cursor: pointer;
+      transition: background 0.2s, transform 0.05s;
+    }
+    button:active { transform: scale(0.98); }
+    button.running { background: var(--accent-stop); color: #2a0606; }
+    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 1.5rem; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <h1>⏰ Beeper</h1>
+  <p class="subtitle">Beeps every 5 minutes, for 30 minutes</p>
+
+  <div class="card">
+    <div class="time" id="time">30:00</div>
+    <div class="status" id="status">Ready</div>
+    <div class="beeps" id="beeps"></div>
+    <button id="toggle">Start</button>
+  </div>
+
+  <p class="hint">
+    Keep this screen on and the tab open.<br />
+    On your phone: tap Share → "Add to Home Screen" to launch it like an app.
+  </p>
+
+  <script>
+    // --- Configuration ---
+    const INTERVAL_MIN = 5;      // beep every 5 minutes
+    const TOTAL_MIN = 30;        // for a total of 30 minutes
+    const BEEP_COUNT = TOTAL_MIN / INTERVAL_MIN; // 6 beeps
+
+    // --- Elements ---
+    const timeEl = document.getElementById("time");
+    const statusEl = document.getElementById("status");
+    const beepsEl = document.getElementById("beeps");
+    const toggleBtn = document.getElementById("toggle");
+
+    // --- State ---
+    let running = false;
+    let endTime = 0;            // ms timestamp when the whole session ends
+    let beepTimes = [];         // ms timestamps for each scheduled beep
+    let nextBeepIndex = 0;
+    let tickHandle = null;
+    let audioCtx = null;
+
+    // Build the progress dots
+    const dots = [];
+    for (let i = 0; i < BEEP_COUNT; i++) {
+      const d = document.createElement("div");
+      d.className = "dot";
+      beepsEl.appendChild(d);
+      dots.push(d);
+    }
+
+    function fmt(ms) {
+      if (ms < 0) ms = 0;
+      const totalSec = Math.round(ms / 1000);
+      const m = Math.floor(totalSec / 60);
+      const s = totalSec % 60;
+      return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+    }
+
+    // Synthesize a beep with the Web Audio API (no audio files needed)
+    function beep(durationMs = 400, freq = 880) {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const now = audioCtx.currentTime;
+      // Quick fade in/out to avoid clicks
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.4, now + 0.02);
+      gain.gain.setValueAtTime(0.4, now + durationMs / 1000 - 0.05);
+      gain.gain.linearRampToValueAtTime(0, now + durationMs / 1000);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + durationMs / 1000);
+    }
+
+    function flashDot(i) {
+      if (!dots[i]) return;
+      dots[i].classList.add("active");
+      setTimeout(() => {
+        dots[i].classList.remove("active");
+        dots[i].classList.add("done");
+      }, 500);
+    }
+
+    function start() {
+      // AudioContext must be created/resumed from a user gesture (mobile rule)
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new Ctx();
+      }
+      audioCtx.resume();
+
+      running = true;
+      const now = Date.now();
+      endTime = now + TOTAL_MIN * 60 * 1000;
+      beepTimes = [];
+      for (let i = 1; i <= BEEP_COUNT; i++) {
+        beepTimes.push(now + i * INTERVAL_MIN * 60 * 1000);
+      }
+      nextBeepIndex = 0;
+
+      dots.forEach((d) => d.classList.remove("done", "active"));
+      toggleBtn.textContent = "Stop";
+      toggleBtn.classList.add("running");
+
+      // Confirmation beep so you know sound works right now
+      beep(150, 660);
+
+      tickHandle = setInterval(tick, 250);
+      tick();
+    }
+
+    function stop(finished) {
+      running = false;
+      clearInterval(tickHandle);
+      tickHandle = null;
+      toggleBtn.textContent = "Start";
+      toggleBtn.classList.remove("running");
+      if (finished) {
+        statusEl.textContent = "Done — all " + BEEP_COUNT + " beeps complete 🎉";
+        timeEl.textContent = "00:00";
+      } else {
+        statusEl.textContent = "Stopped";
+        timeEl.textContent = fmt(TOTAL_MIN * 60 * 1000);
+      }
+    }
+
+    function tick() {
+      const now = Date.now();
+
+      // Fire any beeps that are due (handles wake-from-sleep catch-up too)
+      while (nextBeepIndex < beepTimes.length && now >= beepTimes[nextBeepIndex]) {
+        beep();
+        flashDot(nextBeepIndex);
+        nextBeepIndex++;
+      }
+
+      const remaining = endTime - now;
+      timeEl.textContent = fmt(remaining);
+
+      if (nextBeepIndex >= beepTimes.length || remaining <= 0) {
+        stop(true);
+        return;
+      }
+
+      const untilNext = beepTimes[nextBeepIndex] - now;
+      statusEl.textContent =
+        "Beep " + (nextBeepIndex + 1) + " of " + BEEP_COUNT +
+        " in " + fmt(untilNext);
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      if (running) stop(false);
+      else start();
+    });
+
+    // Register service worker so it can be installed as an app (optional)
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>
